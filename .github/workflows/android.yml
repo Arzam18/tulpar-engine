@@ -78,7 +78,19 @@ jobs:
           # NDK directory and fails the executable check even though the
           # Android target wrappers are present.
           CLANGXX="$TOOLCHAIN/aarch64-linux-android${ANDROID_API}-clang++"
-          READELF="$TOOLCHAIN/llvm-readelf"
+          # Prefer the NDK's llvm-readelf when available. Some NDK packaging
+          # layouts omit it or leave a non-executable link, so fall back to
+          # Ubuntu's GNU readelf (binutils), which understands AArch64 ELF.
+          if [[ -x "$TOOLCHAIN/llvm-readelf" ]]; then
+            READELF="$TOOLCHAIN/llvm-readelf"
+          elif command -v llvm-readelf >/dev/null 2>&1; then
+            READELF="$(command -v llvm-readelf)"
+          elif command -v readelf >/dev/null 2>&1; then
+            READELF="$(command -v readelf)"
+          else
+            echo "ERROR: no usable ELF reader found (tried NDK llvm-readelf, PATH llvm-readelf, and readelf)." >&2
+            exit 1
+          fi
           TARGET="aarch64-linux-android${ANDROID_API}"
           BIN="$GITHUB_WORKSPACE/artifacts/$BINARY"
           SOURCES=(
@@ -106,10 +118,10 @@ jobs:
             exit 1
           fi
           if [[ ! -x "$READELF" ]]; then
-            echo "ERROR: NDK llvm-readelf is missing or not executable: $READELF" >&2
-            find "$TOOLCHAIN" -maxdepth 1 -iname '*readelf*' -print >&2 || true
+            echo "ERROR: selected ELF reader is not executable: $READELF" >&2
             exit 1
           fi
+          echo "ELF reader: $READELF"
           for source in "${SOURCES[@]}"; do
             if [[ ! -f "$source" ]]; then
               echo "ERROR: source file is missing: $source" >&2
