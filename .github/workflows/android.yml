@@ -86,7 +86,7 @@ jobs:
             -Wall -Wextra -Wno-unused-parameter \
             -DTULPAR_EMBED_NNUE -DTULPAR_EVALFILE="$EVALFILE" \
             "${SOURCES[@]}" \
-            -pthread -pie -Wl,-z,max-page-size=16384 \
+            -pthread -static-libstdc++ -pie -Wl,-z,max-page-size=16384 \
             -o "$BIN"
 
           "$READELF" -h "$BIN" > "$RUNNER_TEMP/tulpar-elf-header.txt"
@@ -96,6 +96,15 @@ jobs:
 
           "$READELF" -l "$BIN" > "$RUNNER_TEMP/tulpar-elf-program-headers.txt"
           grep -Fq '/system/bin/linker64' "$RUNNER_TEMP/tulpar-elf-program-headers.txt"
+
+          # DroidFish may launch the engine from an isolated app directory.
+          # Require the C++ runtime to be linked statically, not as a missing
+          # libc++_shared.so dependency.
+          "$READELF" -d "$BIN" > "$RUNNER_TEMP/tulpar-dynamic-section.txt"
+          if grep -Fq 'libc++_shared.so' "$RUNNER_TEMP/tulpar-dynamic-section.txt"; then
+            echo 'Unexpected libc++_shared.so dependency; static C++ runtime link failed.' >&2
+            exit 1
+          fi
           file "$BIN"
 
       - name: Upload Android engine
