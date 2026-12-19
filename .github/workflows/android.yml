@@ -91,6 +91,43 @@ jobs:
             echo "Repairing broken NDK clang++ symlink -> $REAL_CLANG"
             ln -sfn "$REAL_CLANG" "$TOOLCHAIN/clang++"
           fi
+
+          # This cached NDK layout can also omit its ld.lld entry point.
+          # Prefer an NDK-bundled lld binary; otherwise install Ubuntu's
+          # host LLD and expose it under the name Clang expects. Clang still
+          # supplies the Android target, sysroot, CRT objects and libraries.
+          if [[ ! -x "$TOOLCHAIN/ld.lld" ]]; then
+            if [[ -x "$TOOLCHAIN/lld" ]]; then
+              echo "Repairing missing NDK ld.lld entry point using $TOOLCHAIN/lld"
+              ln -sfn "$TOOLCHAIN/lld" "$TOOLCHAIN/ld.lld"
+            else
+              echo "NDK ld.lld is missing; installing the runner's LLD linker."
+              sudo apt-get update
+              sudo apt-get install -y lld
+              HOST_LLD="$(command -v ld.lld || true)"
+              if [[ -z "$HOST_LLD" || ! -x "$HOST_LLD" ]]; then
+                # Some Ubuntu package revisions expose only a versioned name
+                # such as ld.lld-18 instead of the unversioned command.
+                HOST_LLD="$(find /usr/bin /usr/lib -name 'ld.lld*' -executable -print -quit 2>/dev/null || true)"
+              fi
+              if [[ -z "$HOST_LLD" || ! -x "$HOST_LLD" ]]; then
+                echo "ERROR: Ubuntu LLD package did not provide an executable ld.lld." >&2
+                dpkg -L lld 2>/dev/null | sed -n '1,120p' >&2 || true
+                exit 1
+              fi
+              echo "Using host LLD linker: $HOST_LLD"
+              ln -sfn "$HOST_LLD" "$TOOLCHAIN/ld.lld"
+            fi
+          fi
+          export PATH="$TOOLCHAIN:$PATH"
+          if [[ ! -x "$TOOLCHAIN/ld.lld" ]]; then
+            echo "ERROR: no executable linker is available at $TOOLCHAIN/ld.lld" >&2
+            ls -la "$TOOLCHAIN" | grep -E '(^|[[:space:]])(lld|ld\.lld)' >&2 || true
+            exit 1
+          fi
+          echo "Linker: $TOOLCHAIN/ld.lld"
+          "$TOOLCHAIN/ld.lld" --version
+
           CLANGXX="$TOOLCHAIN/aarch64-linux-android${ANDROID_API}-clang++"
           # Prefer the NDK's llvm-readelf when available. Some NDK packaging
           # layouts omit it or leave a non-executable link, so fall back to
