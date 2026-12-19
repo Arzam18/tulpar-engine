@@ -71,10 +71,10 @@ popcnt: $(NET_DEP) $(SRCS)
 	$(CXX) $(CXXFLAGS_BASE) $(FLAGS_POPCNT) -o $(EXE)-popcnt$(EXT) $(SRCS) $(LDFLAGS)
 
 arm64: $(NET_DEP) $(SRCS)
-	$(CXX) $(CXXFLAGS_BASE) $(FLAGS_ARM64_NEON) -fPIE -o $(EXE)-arm64$(EXT) $(SRCS) $(LDFLAGS) -pie
+	$(CXX) $(CXXFLAGS_BASE) $(FLAGS_ARM64_NEON) -fPIE -static-libstdc++ -o $(EXE)-arm64$(EXT) $(SRCS) $(LDFLAGS) -pie
 
 arm64-dotprod: $(NET_DEP) $(SRCS)
-	$(CXX) $(CXXFLAGS_BASE) $(FLAGS_ARM64_DOTPROD) -fPIE -o $(EXE)-arm64-dotprod$(EXT) $(SRCS) $(LDFLAGS) -pie
+	$(CXX) $(CXXFLAGS_BASE) $(FLAGS_ARM64_DOTPROD) -fPIE -static-libstdc++ -o $(EXE)-arm64-dotprod$(EXT) $(SRCS) $(LDFLAGS) -pie
 
 all: avxvnni bmi2 avx2 popcnt
 
