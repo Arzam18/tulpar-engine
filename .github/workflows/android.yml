@@ -73,10 +73,24 @@ jobs:
           : "${BINARY:?Output binary name is not set}"
 
           TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          # Use the NDK's API-specific compiler wrapper. In some setup-ndk
-          # layouts, the top-level clang++ symlink points outside the cached
-          # NDK directory and fails the executable check even though the
-          # Android target wrappers are present.
+          # The API-specific wrapper delegates to "$TOOLCHAIN/clang++".
+          # With this cached NDK layout, clang++ (and clang) can be symlinks
+          # into a different, absent NDK directory. Repoint broken symlinks
+          # to the real compiler shipped beside them before invoking wrapper.
+          REAL_CLANG="$TOOLCHAIN/clang-18"
+          if [[ ! -x "$REAL_CLANG" ]]; then
+            echo "ERROR: NDK's real Clang compiler is missing or not executable: $REAL_CLANG" >&2
+            ls -la "$TOOLCHAIN" | sed -n '1,100p' >&2 || true
+            exit 1
+          fi
+          if [[ ! -x "$TOOLCHAIN/clang" ]]; then
+            echo "Repairing broken NDK clang symlink -> $REAL_CLANG"
+            ln -sfn "$REAL_CLANG" "$TOOLCHAIN/clang"
+          fi
+          if [[ ! -x "$TOOLCHAIN/clang++" ]]; then
+            echo "Repairing broken NDK clang++ symlink -> $REAL_CLANG"
+            ln -sfn "$REAL_CLANG" "$TOOLCHAIN/clang++"
+          fi
           CLANGXX="$TOOLCHAIN/aarch64-linux-android${ANDROID_API}-clang++"
           # Prefer the NDK's llvm-readelf when available. Some NDK packaging
           # layouts omit it or leave a non-executable link, so fall back to
