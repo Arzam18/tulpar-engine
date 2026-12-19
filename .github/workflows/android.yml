@@ -73,7 +73,11 @@ jobs:
           : "${BINARY:?Output binary name is not set}"
 
           TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          CLANGXX="$TOOLCHAIN/clang++"
+          # Use the NDK's API-specific compiler wrapper. In some setup-ndk
+          # layouts, the top-level clang++ symlink points outside the cached
+          # NDK directory and fails the executable check even though the
+          # Android target wrappers are present.
+          CLANGXX="$TOOLCHAIN/aarch64-linux-android${ANDROID_API}-clang++"
           READELF="$TOOLCHAIN/llvm-readelf"
           TARGET="aarch64-linux-android${ANDROID_API}"
           BIN="$GITHUB_WORKSPACE/artifacts/$BINARY"
@@ -85,6 +89,7 @@ jobs:
           echo "NDK root: $ANDROID_NDK_HOME"
           echo "Toolchain: $TOOLCHAIN"
           echo "Compiler target: $TARGET"
+          echo "Compiler wrapper: $CLANGXX"
           echo "Architecture flags: -march=$MARCH"
           echo "Output: $BIN"
 
@@ -93,13 +98,18 @@ jobs:
             find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" -maxdepth 3 -type d -print 2>/dev/null || true
             exit 1
           fi
-          for tool in "$CLANGXX" "$READELF"; do
-            if [[ ! -x "$tool" ]]; then
-              echo "ERROR: required NDK tool is missing or not executable: $tool" >&2
-              ls -la "$TOOLCHAIN" | sed -n '1,100p'
-              exit 1
-            fi
-          done
+          if [[ ! -x "$CLANGXX" ]]; then
+            echo "ERROR: Android API-specific C++ compiler wrapper is missing or not executable: $CLANGXX" >&2
+            echo "Available AArch64 compiler wrappers:" >&2
+            find "$TOOLCHAIN" -maxdepth 1 -type f -name 'aarch64-linux-android*-clang++' -print >&2 || true
+            ls -la "$TOOLCHAIN" | sed -n '1,100p' >&2
+            exit 1
+          fi
+          if [[ ! -x "$READELF" ]]; then
+            echo "ERROR: NDK llvm-readelf is missing or not executable: $READELF" >&2
+            find "$TOOLCHAIN" -maxdepth 1 -iname '*readelf*' -print >&2 || true
+            exit 1
+          fi
           for source in "${SOURCES[@]}"; do
             if [[ ! -f "$source" ]]; then
               echo "ERROR: source file is missing: $source" >&2
@@ -117,7 +127,6 @@ jobs:
 
           echo "Starting Android C++ compilation..."
           if ! "$CLANGXX" \
-            --target="$TARGET" \
             -O3 -std=c++17 -DNDEBUG -fno-exceptions -fPIE \
             -march="$MARCH" \
             -Wall -Wextra -Wno-unused-parameter \
