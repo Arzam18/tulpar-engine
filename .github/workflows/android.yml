@@ -66,28 +66,72 @@ jobs:
           MARCH: ${{ matrix.march }}
           BINARY: ${{ matrix.binary }}
         run: |
-          set -euo pipefail
+          set -Eeuo pipefail
+          : "${ANDROID_NDK_HOME:?Android NDK path output is empty}"
+          : "${ANDROID_API:?ANDROID_API is not set}"
+          : "${MARCH:?Target architecture is not set}"
+          : "${BINARY:?Output binary name is not set}"
+
           TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          CXX="$TOOLCHAIN/aarch64-linux-android${ANDROID_API}-clang++"
+          CLANGXX="$TOOLCHAIN/clang++"
           READELF="$TOOLCHAIN/llvm-readelf"
+          TARGET="aarch64-linux-android${ANDROID_API}"
           BIN="$GITHUB_WORKSPACE/artifacts/$BINARY"
           SOURCES=(
             src/bitboard.cpp src/board.cpp src/tt.cpp src/nnue.cpp src/eval.cpp
             src/search.cpp src/bench.cpp src/datagen.cpp src/uci.cpp src/main.cpp
           )
 
-          test -x "$CXX"
-          test -x "$READELF"
+          echo "NDK root: $ANDROID_NDK_HOME"
+          echo "Toolchain: $TOOLCHAIN"
+          echo "Compiler target: $TARGET"
+          echo "Architecture flags: -march=$MARCH"
+          echo "Output: $BIN"
+
+          if [[ ! -d "$TOOLCHAIN" ]]; then
+            echo "ERROR: NDK toolchain directory does not exist: $TOOLCHAIN" >&2
+            find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" -maxdepth 3 -type d -print 2>/dev/null || true
+            exit 1
+          fi
+          for tool in "$CLANGXX" "$READELF"; do
+            if [[ ! -x "$tool" ]]; then
+              echo "ERROR: required NDK tool is missing or not executable: $tool" >&2
+              ls -la "$TOOLCHAIN" | sed -n '1,100p'
+              exit 1
+            fi
+          done
+          for source in "${SOURCES[@]}"; do
+            if [[ ! -f "$source" ]]; then
+              echo "ERROR: source file is missing: $source" >&2
+              exit 1
+            fi
+          done
+          if [[ ! -s "$EVALFILE" ]]; then
+            echo "ERROR: embedded NNUE file is missing or empty: $EVALFILE" >&2
+            exit 1
+          fi
+
+          "$CLANGXX" --version > "$RUNNER_TEMP/tulpar-clang-version.txt"
+          sed -n '1,4p' "$RUNNER_TEMP/tulpar-clang-version.txt"
           mkdir -p "$(dirname "$BIN")"
 
-          "$CXX" \
+          echo "Starting Android C++ compilation..."
+          if ! "$CLANGXX" \
+            --target="$TARGET" \
             -O3 -std=c++17 -DNDEBUG -fno-exceptions -fPIE \
             -march="$MARCH" \
             -Wall -Wextra -Wno-unused-parameter \
             -DTULPAR_EMBED_NNUE -DTULPAR_EVALFILE="$EVALFILE" \
             "${SOURCES[@]}" \
             -pthread -static-libstdc++ -pie -Wl,-z,max-page-size=16384 \
-            -o "$BIN"
+            -o "$BIN" > "$RUNNER_TEMP/tulpar-build.log" 2>&1; then
+            echo "ERROR: Android C++ compilation/link failed. Full compiler output follows:" >&2
+            cat "$RUNNER_TEMP/tulpar-build.log" >&2
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/tulpar-build.log"
+          test -s "$BIN"
+          echo "Android executable successfully linked."
 
           "$READELF" -h "$BIN" > "$RUNNER_TEMP/tulpar-elf-header.txt"
           cat "$RUNNER_TEMP/tulpar-elf-header.txt"
@@ -97,16 +141,15 @@ jobs:
           "$READELF" -l "$BIN" > "$RUNNER_TEMP/tulpar-elf-program-headers.txt"
           grep -Fq '/system/bin/linker64' "$RUNNER_TEMP/tulpar-elf-program-headers.txt"
 
-          # DroidFish may launch the engine from an isolated app directory.
-          # Require the C++ runtime to be linked statically, not as a missing
-          # libc++_shared.so dependency.
+          # The standalone DroidFish executable must not depend on a separately
+          # packaged libc++_shared.so. Android NDK clang++ selects libc++_static
+          # when -static-libstdc++ is passed at link time.
           "$READELF" -d "$BIN" > "$RUNNER_TEMP/tulpar-dynamic-section.txt"
           if grep -Fq 'libc++_shared.so' "$RUNNER_TEMP/tulpar-dynamic-section.txt"; then
-            echo 'Unexpected libc++_shared.so dependency; static C++ runtime link failed.' >&2
+            echo 'ERROR: Unexpected libc++_shared.so dependency; static C++ runtime link failed.' >&2
             exit 1
           fi
           file "$BIN"
-
       - name: Upload Android engine
         uses: actions/upload-artifact@v4
         with:
