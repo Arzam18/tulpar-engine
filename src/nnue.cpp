@@ -16,6 +16,10 @@
 #include <cstring>
 #include <vector>
 
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
+
 #if defined(_WIN32) || defined(_WIN64)
 #include <malloc.h>
 #endif
@@ -192,6 +196,16 @@ void nnue_refresh_perspective(const NNUEWeights *nw, int16_t *dst, int32_t *pdst
             pacc = _mm256_add_epi32(pacc, _mm256_load_si256(reinterpret_cast<const __m256i *>(nw->psqt + static_cast<size_t>(active_idx[k]) * NNUE_OUT_BUCKETS)));
         }
         _mm256_store_si256(reinterpret_cast<__m256i *>(pdst), pacc);
+#elif defined(__aarch64__)
+        int32x4_t p0 = vdupq_n_s32(0);
+        int32x4_t p1 = vdupq_n_s32(0);
+        for (int k = 0; k < n_act; ++k) {
+            const int32_t *pr = nw->psqt + static_cast<size_t>(active_idx[k]) * NNUE_OUT_BUCKETS;
+            p0 = vaddq_s32(p0, vld1q_s32(pr));
+            p1 = vaddq_s32(p1, vld1q_s32(pr + 4));
+        }
+        vst1q_s32(pdst, p0);
+        vst1q_s32(pdst + 4, p1);
 #else
         for (int ob = 0; ob < NNUE_OUT_BUCKETS; ++ob) pdst[ob] = 0;
         for (int k = 0; k < n_act; ++k) {
@@ -233,6 +247,15 @@ void nnue_refresh_perspective(const NNUEWeights *nw, int16_t *dst, int32_t *pdst
         _mm256_store_si256(reinterpret_cast<__m256i *>(dst + base +  96), v6);
         _mm256_store_si256(reinterpret_cast<__m256i *>(dst + base + 112), v7);
     }
+#elif defined(__aarch64__)
+    for (int i = 0; i < l1; i += 8) {
+        int16x8_t v = vld1q_s16(nw->l1_b + i);
+        for (int k = 0; k < n_act; ++k) {
+            const int16_t *row = nw->l1_w + static_cast<size_t>(active_idx[k]) * l1 + i;
+            v = vaddq_s16(v, vld1q_s16(row));
+        }
+        vst1q_s16(dst + i, v);
+    }
 #else
     for (int i = 0; i < l1; ++i) dst[i] = nw->l1_b[i];
     for (int k = 0; k < n_act; ++k) {
@@ -260,6 +283,21 @@ static inline void nnue_apply_delta(
         for (int r = 0; r < n_rem; ++r) pv = _mm256_sub_epi32(pv, _mm256_load_si256(reinterpret_cast<const __m256i *>(nw->psqt + static_cast<size_t>(rem[r]) * NNUE_OUT_BUCKETS)));
         for (int a = 0; a < n_add; ++a) pv = _mm256_add_epi32(pv, _mm256_load_si256(reinterpret_cast<const __m256i *>(nw->psqt + static_cast<size_t>(add[a]) * NNUE_OUT_BUCKETS)));
         _mm256_store_si256(reinterpret_cast<__m256i *>(pdst), pv);
+#elif defined(__aarch64__)
+        int32x4_t p0 = vld1q_s32(psrc);
+        int32x4_t p1 = vld1q_s32(psrc + 4);
+        for (int r = 0; r < n_rem; ++r) {
+            const int32_t *pr = nw->psqt + static_cast<size_t>(rem[r]) * NNUE_OUT_BUCKETS;
+            p0 = vsubq_s32(p0, vld1q_s32(pr));
+            p1 = vsubq_s32(p1, vld1q_s32(pr + 4));
+        }
+        for (int a = 0; a < n_add; ++a) {
+            const int32_t *pa = nw->psqt + static_cast<size_t>(add[a]) * NNUE_OUT_BUCKETS;
+            p0 = vaddq_s32(p0, vld1q_s32(pa));
+            p1 = vaddq_s32(p1, vld1q_s32(pa + 4));
+        }
+        vst1q_s32(pdst, p0);
+        vst1q_s32(pdst + 4, p1);
 #else
         for (int ob = 0; ob < NNUE_OUT_BUCKETS; ++ob) {
             int32_t pv = psrc[ob];
@@ -317,6 +355,19 @@ static inline void nnue_apply_delta(
         for (int r = 0; r < n_rem; ++r) v = _mm256_sub_epi16(v, _mm256_load_si256(reinterpret_cast<const __m256i *>(nw->l1_w + static_cast<size_t>(rem[r]) * l1 + i)));
         for (int a = 0; a < n_add; ++a) v = _mm256_add_epi16(v, _mm256_load_si256(reinterpret_cast<const __m256i *>(nw->l1_w + static_cast<size_t>(add[a]) * l1 + i)));
         _mm256_store_si256(reinterpret_cast<__m256i *>(dst + i), v);
+    }
+#elif defined(__aarch64__)
+    for (int i = 0; i < l1; i += 8) {
+        int16x8_t v = vld1q_s16(src + i);
+        for (int r = 0; r < n_rem; ++r) {
+            const int16_t *row = nw->l1_w + static_cast<size_t>(rem[r]) * l1 + i;
+            v = vsubq_s16(v, vld1q_s16(row));
+        }
+        for (int a = 0; a < n_add; ++a) {
+            const int16_t *row = nw->l1_w + static_cast<size_t>(add[a]) * l1 + i;
+            v = vaddq_s16(v, vld1q_s16(row));
+        }
+        vst1q_s16(dst + i, v);
     }
 #else
     for (int i = 0; i < l1; ++i) {
@@ -600,6 +651,189 @@ int nnue_eval_gen3_scalar(
     return std::max(-25000, std::min(25000, nn_cp + psqt_cp));
 }
 
+#if defined(__aarch64__)
+// Four output neurons, each consuming four consecutive signed-byte weights.
+// Activations are in [0, 127], so they are also valid signed-byte operands.
+// Dotprod is used only in a separately compiled +dotprod binary; the baseline
+// path uses widening NEON multiplies and remains safe on all AArch64 CPUs.
+static inline int32x4_t nnue_dot4_neon(int32x4_t acc, int8x16_t x, int8x16_t w) {
+#if defined(__ARM_FEATURE_DOTPROD)
+    return vdotq_s32(acc, x, w);
+#else
+    int16x8_t plo = vmull_s8(vget_low_s8(x), vget_low_s8(w));
+    int16x8_t phi = vmull_s8(vget_high_s8(x), vget_high_s8(w));
+    int32x4_t slo = vpaddlq_s16(plo);
+    int32x4_t shi = vpaddlq_s16(phi);
+    int32x4_t lo = vpaddq_s32(slo, slo);
+    int32x4_t hi = vpaddq_s32(shi, shi);
+    int32x4_t dot = vcombine_s32(vget_low_s32(lo), vget_low_s32(hi));
+    return vaddq_s32(acc, dot);
+#endif
+}
+
+static inline int32_t nnue_dot32_neon(const uint8_t *x, const int8_t *w) {
+    int32x4_t sum = vdupq_n_s32(0);
+    for (int i = 0; i < 32; i += 16) {
+        int8x16_t xv = vreinterpretq_s8_u8(vld1q_u8(x + i));
+        sum = nnue_dot4_neon(sum, xv, vld1q_s8(w + i));
+    }
+    return vaddvq_s32(sum);
+}
+
+static int nnue_eval_gen3_neon(
+    const NNUEWeights *nw, const NNUEAcc &acc, const Board &b,
+    bool need_wdl, bool need_vol,
+    double &out_pw, double &out_pd, double &out_pl, int &out_vol, bool &out_has_wdl
+) {
+    out_pw = 0.0; out_pd = 1.0; out_pl = 0.0;
+    out_vol = 50;
+    out_has_wdl = false;
+
+    const int stm = b.side;
+    const int opp = stm ^ 1;
+    const int ob = std::min(NNUE_OUT_BUCKETS - 1, std::max(0, (bit_count(b.all_occ) - 2) / 4));
+    const int l1 = nw->l1_size;
+    const int half = l1 >> 1;
+    const int n_chunks = l1 >> 2;
+    const int16x8_t zero16 = vdupq_n_s16(0);
+    const int16x8_t qa16 = vdupq_n_s16(static_cast<int16_t>(nw->qa));
+
+    // Pairwise clipped-ReLU feature transform: ((clamp(a)*clamp(b)) >> 9).
+    alignas(16) uint8_t u_buf[NNUE_MAX_L1];
+    for (int p = 0; p < 2; ++p) {
+        const int16_t *src = p ? acc.v[opp] : acc.v[stm];
+        uint8_t *dst = u_buf + p * half;
+        for (int j = 0; j < half; j += 8) {
+            int16x8_t a = vmaxq_s16(vld1q_s16(src + j), zero16);
+            int16x8_t bv = vmaxq_s16(vld1q_s16(src + half + j), zero16);
+            a = vminq_s16(a, qa16);
+            bv = vminq_s16(bv, qa16);
+            int32x4_t lo = vmull_s16(vget_low_s16(a), vget_low_s16(bv));
+            int32x4_t hi = vmull_s16(vget_high_s16(a), vget_high_s16(bv));
+            int16x8_t products = vcombine_s16(
+                vmovn_s32(vshrq_n_s32(lo, 9)),
+                vmovn_s32(vshrq_n_s32(hi, 9))
+            );
+            vst1_u8(dst + j, vmovn_u16(vreinterpretq_u16_s16(products)));
+        }
+    }
+
+    // Keep the model's sparse 4-input chunking and its original weight order.
+    uint16_t nnz_idx[NNUE_MAX_L1 / 4];
+    int nnz_cnt = 0;
+    for (int c = 0; c < n_chunks; ++c) {
+        const uint8_t *u = u_buf + c * 4;
+        if ((u[0] | u[1] | u[2] | u[3]) != 0)
+            nnz_idx[nnz_cnt++] = static_cast<uint16_t>(c);
+    }
+
+    const int l2 = nw->g3_l2_size;
+    const int l2_groups = l2 >> 2;
+    const int8_t *w2_base = nw->g3_l2_w + static_cast<size_t>(ob) * n_chunks * (l2 * 4);
+    const int32_t *b2 = nw->g3_l2_b + static_cast<size_t>(ob) * l2;
+    int32x4_t l2_acc[NNUE_G3_MAX_L2 / 4];
+    for (int g = 0; g < l2_groups; ++g)
+        l2_acc[g] = vld1q_s32(b2 + g * 4);
+
+    alignas(16) int8_t input4x4[16];
+    for (int n = 0; n < nnz_cnt; ++n) {
+        const int c = nnz_idx[n];
+        const uint8_t *u = u_buf + c * 4;
+        for (int r = 0; r < 16; r += 4) {
+            input4x4[r + 0] = static_cast<int8_t>(u[0]);
+            input4x4[r + 1] = static_cast<int8_t>(u[1]);
+            input4x4[r + 2] = static_cast<int8_t>(u[2]);
+            input4x4[r + 3] = static_cast<int8_t>(u[3]);
+        }
+        const int8x16_t xv = vld1q_s8(input4x4);
+        const int8_t *wc = w2_base + static_cast<size_t>(c) * (l2 * 4);
+        for (int g = 0; g < l2_groups; ++g)
+            l2_acc[g] = nnue_dot4_neon(l2_acc[g], xv, vld1q_s8(wc + g * 16));
+    }
+
+    uint8_t h2[NNUE_G3_MAX_L2];
+    const int32x4_t zero32 = vdupq_n_s32(0);
+    const int32x4_t max127 = vdupq_n_s32(127);
+    const int32x4_t round32 = vdupq_n_s32(32);
+    for (int g = 0; g < l2_groups; ++g) {
+        int32x4_t q = vshrq_n_s32(vaddq_s32(l2_acc[g], round32), 6);
+        q = vmaxq_s32(q, zero32);
+        q = vminq_s32(q, max127);
+        int32_t lanes[4];
+        vst1q_s32(lanes, q);
+        for (int i = 0; i < 4; ++i) h2[g * 4 + i] = static_cast<uint8_t>(lanes[i]);
+    }
+
+    // L3: 32 outputs, using the same four-input interleave as the scalar model.
+    const int k_chunks = l2 >> 2;
+    const int8_t *w3_base = nw->g3_l3_w + static_cast<size_t>(ob) * k_chunks * (NNUE_G3_L3 * 4);
+    const int32_t *b3 = nw->g3_l3_b + static_cast<size_t>(ob) * NNUE_G3_L3;
+    int32x4_t l3_acc[NNUE_G3_L3 / 4];
+    for (int g = 0; g < NNUE_G3_L3 / 4; ++g)
+        l3_acc[g] = vld1q_s32(b3 + g * 4);
+
+    for (int k = 0; k < k_chunks; ++k) {
+        const uint8_t *u = h2 + k * 4;
+        if ((u[0] | u[1] | u[2] | u[3]) == 0) continue;
+        for (int r = 0; r < 16; r += 4) {
+            input4x4[r + 0] = static_cast<int8_t>(u[0]);
+            input4x4[r + 1] = static_cast<int8_t>(u[1]);
+            input4x4[r + 2] = static_cast<int8_t>(u[2]);
+            input4x4[r + 3] = static_cast<int8_t>(u[3]);
+        }
+        const int8x16_t xv = vld1q_s8(input4x4);
+        const int8_t *wk = w3_base + static_cast<size_t>(k) * (NNUE_G3_L3 * 4);
+        for (int g = 0; g < NNUE_G3_L3 / 4; ++g)
+            l3_acc[g] = nnue_dot4_neon(l3_acc[g], xv, vld1q_s8(wk + g * 16));
+    }
+
+    uint8_t h3[NNUE_G3_L3];
+    for (int g = 0; g < NNUE_G3_L3 / 4; ++g) {
+        int32x4_t q = vshrq_n_s32(vaddq_s32(l3_acc[g], round32), 6);
+        q = vmaxq_s32(q, zero32);
+        q = vminq_s32(q, max127);
+        int32_t lanes[4];
+        vst1q_s32(lanes, q);
+        for (int i = 0; i < 4; ++i) h3[g * 4 + i] = static_cast<uint8_t>(lanes[i]);
+    }
+
+    const int8_t *ow = nw->g3_out_w + static_cast<size_t>(ob) * NNUE_G3_L3;
+    const int32_t out_dot = nnue_dot32_neon(h3, ow);
+    const int64_t denom = 127LL * static_cast<int64_t>(nw->g3_q_w);
+    const int64_t scaled = (static_cast<int64_t>(out_dot) + static_cast<int64_t>(nw->g3_out_b[ob])) * static_cast<int64_t>(nw->g3_scale);
+    const int nn_cp = static_cast<int>((scaled >= 0) ? ((scaled + (denom >> 1)) / denom) : ((scaled - (denom >> 1)) / denom));
+
+    int psqt_cp = 0;
+    if (nw->psqt) {
+        const int64_t psqt_diff = static_cast<int64_t>(acc.psqt[stm][ob]) - static_cast<int64_t>(acc.psqt[opp][ob]);
+        psqt_cp = static_cast<int>((psqt_diff >= 0) ? ((psqt_diff + 16) / 32) : ((psqt_diff - 16) / 32));
+    }
+
+    if ((need_wdl || need_vol) && (nw->flags & T3_FLAG_WDL_VOL) && nw->g3_wdl_w) {
+        const double inv_d = 1.0 / static_cast<double>(denom);
+        auto eval_h = [&](int h) -> double {
+            const int8_t *hw = nw->g3_wdl_w + (static_cast<size_t>(ob) * 4 + h) * NNUE_G3_L3;
+            return static_cast<double>(nnue_dot32_neon(h3, hw) + nw->g3_wdl_b[ob * 4 + h]) * inv_d;
+        };
+        if (need_wdl) {
+            const double r0 = eval_h(0), r1 = eval_h(1), r2 = eval_h(2);
+            const double mx = std::max(r0, std::max(r1, r2));
+            const double ew = std::exp(std::max(-40.0, r0 - mx));
+            const double ed = std::exp(std::max(-40.0, r1 - mx));
+            const double el = std::exp(std::max(-40.0, r2 - mx));
+            const double inv_s = 1.0 / (ew + ed + el);
+            out_pw = ew * inv_s; out_pd = ed * inv_s; out_pl = el * inv_s;
+            out_has_wdl = true;
+        }
+        if (need_vol) {
+            const double v_cl = std::max(-20.0, std::min(20.0, eval_h(3)));
+            out_vol = std::max(0, std::min(100, static_cast<int>(std::llround(100.0 / (1.0 + std::exp(-v_cl))))));
+        }
+    }
+    return std::max(-25000, std::min(25000, nn_cp + psqt_cp));
+}
+#endif
+
 #if defined(__AVX2__)
 static inline int32_t hsum_epi32_avx2(__m256i v) {
     __m128i lo = _mm256_castsi256_si128(v);
@@ -625,9 +859,7 @@ int nnue_eval_gen3(
     bool need_wdl, bool need_vol,
     double &out_pw, double &out_pd, double &out_pl, int &out_vol, bool &out_has_wdl
 ) {
-#if !defined(__AVX2__)
-    return nnue_eval_gen3_scalar(nw, acc, b, need_wdl, need_vol, out_pw, out_pd, out_pl, out_vol, out_has_wdl);
-#else
+#if defined(__AVX2__)
     out_pw = 0.0; out_pd = 1.0; out_pl = 0.0;
     out_vol = 50;
     out_has_wdl = false;
@@ -826,6 +1058,10 @@ int nnue_eval_gen3(
         }
     }
     return std::max(-25000, std::min(25000, nn_cp + psqt_cp));
+#elif defined(__aarch64__)
+    return nnue_eval_gen3_neon(nw, acc, b, need_wdl, need_vol, out_pw, out_pd, out_pl, out_vol, out_has_wdl);
+#else
+    return nnue_eval_gen3_scalar(nw, acc, b, need_wdl, need_vol, out_pw, out_pd, out_pl, out_vol, out_has_wdl);
 #endif
 }
 
