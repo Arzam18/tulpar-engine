@@ -50,7 +50,7 @@ Calibrated locally on the `Tulpar 1.0` (`avxvnni`, embedded Gen-3 NNUE) binary w
 - **Architecture:** `32 × 768 → 2048` (per-perspective symmetric king buckets, `QA=255` int16 accumulator with per-bucket **Finny Tables**) → pairwise clipped-ReLU (`1024` + `1024` → `2048` uint8) → **NNZ-permuted** sparse 4-byte chunk extraction → `8` output buckets × `[L2=16 → L3=32 → 1]` + PSQT skip connection + WDL/Volatility head.
 - **Zero-Copy Embedded Weights:** Linked into `.rdata`/`.rodata` via `.incbin` with 64-byte alignment so feature transformer weights are read directly without heap duplication (`< 20 MB` startup RAM before `isready`).
 - **Training:** Self-contained PyTorch trainer included in [`trainer/train_tulpar_gen3.py`](trainer/train_tulpar_gen3.py) along with the built-in `./tulpar datagen output=selfplay.t8bin games=100 threads=4 nodes=5000` self-play generator (`./tulpar datagen --help` prints usage). Trained from scratch in PyTorch on ~8.6 billion clean deep positions (`test80` BT4 distribution) with exact integer-quantization parity verified.
-- **SIMD Acceleration:** Hardware `vpdpbusd` on **AVX-VNNI**, **AVX2** (`maddubs`), and bit-exact portable **POPCNT/scalar** fallback.
+- **SIMD Acceleration:** Hardware `vpdpbusd` on **AVX-VNNI**, **AVX2** (`maddubs`), a dedicated **AArch64 NEON** inference/feature-transformer path, optional **ARM Dotprod** (`SDOT`) in a separately compiled `arm64-dotprod` binary, and a bit-exact scalar fallback.
 
 ---
 
@@ -85,6 +85,10 @@ make avxvnni   # Intel Alder Lake / Raptor Lake+ (AVX-VNNI + BMI2 PEXT)
 make bmi2      # Intel Haswell+ / AMD Zen 3+ (AVX2 + BMI2 PEXT)
 make avx2      # Modern x86-64 without PEXT (recommended for AMD Zen 1 / Zen+ / Zen 2)
 make popcnt    # Older x86-64 CPUs (SSE4.2 + POPCNT; no SIMD NNUE, ~6x slower than avx2)
+
+# Cross-compile Android/Linux ARM64 with an AArch64 C++ compiler (for example NDK clang):
+make CXX=aarch64-linux-android24-clang++ arm64          # Baseline ARM64 + NEON; safe for all AArch64 phones
+make CXX=aarch64-linux-android24-clang++ arm64-dotprod  # Optional SDOT path; use only on Dotprod-capable CPUs
 
 # Verify bit-exact bench signature (expected: 654307 nodes):
 ./tulpar bench

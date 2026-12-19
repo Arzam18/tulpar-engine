@@ -44,8 +44,13 @@ FLAGS_BMI2    = -march=haswell -mavx2 -mfma -mbmi2 -mpopcnt -DUSE_PEXT
 # avx2 intentionally omits -mbmi2 / USE_PEXT so AMD Zen 1 / Zen+ / Zen 2 CPUs use fast Fancy Magics.
 FLAGS_AVX2    = -msse4.2 -mpopcnt -mavx -mavx2 -mfma -mbmi
 FLAGS_POPCNT  = -march=x86-64-v2 -msse4.2 -mpopcnt
+# Cross-compile these targets with an AArch64 Linux/Android C++ compiler.
+# arm64 uses baseline AArch64 Advanced SIMD (NEON); arm64-dotprod requires CPUs
+# implementing the optional ARMv8.2-A dot-product extension.
+FLAGS_ARM64_NEON    = -march=armv8-a+simd
+FLAGS_ARM64_DOTPROD = -march=armv8.2-a+dotprod
 
-.PHONY: native avxvnni bmi2 avx2 popcnt net all clean
+.PHONY: native avxvnni bmi2 avx2 popcnt arm64 arm64-dotprod net all clean
 
 net:
 	$(PYTHON) scripts/fetch_net.py --file "$(EVALFILE)" --sha256 "$(NNUE_SHA256)" --url "$(NNUE_URL)"
@@ -65,7 +70,13 @@ avx2: $(NET_DEP) $(SRCS)
 popcnt: $(NET_DEP) $(SRCS)
 	$(CXX) $(CXXFLAGS_BASE) $(FLAGS_POPCNT) -o $(EXE)-popcnt$(EXT) $(SRCS) $(LDFLAGS)
 
+arm64: $(NET_DEP) $(SRCS)
+	$(CXX) $(CXXFLAGS_BASE) $(FLAGS_ARM64_NEON) -fPIE -o $(EXE)-arm64$(EXT) $(SRCS) $(LDFLAGS) -pie
+
+arm64-dotprod: $(NET_DEP) $(SRCS)
+	$(CXX) $(CXXFLAGS_BASE) $(FLAGS_ARM64_DOTPROD) -fPIE -o $(EXE)-arm64-dotprod$(EXT) $(SRCS) $(LDFLAGS) -pie
+
 all: avxvnni bmi2 avx2 popcnt
 
 clean:
-	$(RM_CMD) $(EXE)$(EXT) $(EXE)-avxvnni$(EXT) $(EXE)-bmi2$(EXT) $(EXE)-avx2$(EXT) $(EXE)-popcnt$(EXT) *.o
+	$(RM_CMD) $(EXE)$(EXT) $(EXE)-avxvnni$(EXT) $(EXE)-bmi2$(EXT) $(EXE)-avx2$(EXT) $(EXE)-popcnt$(EXT) $(EXE)-arm64$(EXT) $(EXE)-arm64-dotprod$(EXT) *.o
