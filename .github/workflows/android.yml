@@ -1,0 +1,106 @@
+name: Build Tulpar Android ARM64
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'src/**'
+      - 'scripts/fetch_net.py'
+      - 'Makefile'
+      - 'README.md'
+      - '.github/workflows/android.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tulpar-android-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ANDROID_API: '24'
+  EVALFILE: tulpar_gen3_best.nnue
+  NNUE_SHA256: 9a2c914d0aaea967999fea2d9aedc8ba5a4af984cca069307dbeb20e985f324e
+
+jobs:
+  build-android-arm64:
+    name: Android ARM64 (${{ matrix.variant }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: NEON
+            march: armv8-a+simd
+            binary: tulpar-android-arm64-neon
+            artifact: tulpar-android-arm64-neon
+          - variant: Dotprod (optional CPU feature)
+            march: armv8.2-a+dotprod
+            binary: tulpar-android-arm64-dotprod
+            artifact: tulpar-android-arm64-dotprod
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up Android NDK
+        id: ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r27d
+          add-to-path: false
+          local-cache: true
+
+      - name: Fetch and verify embedded NNUE network
+        shell: bash
+        run: |
+          python3 scripts/fetch_net.py \
+            --file "$EVALFILE" \
+            --sha256 "$NNUE_SHA256" \
+            --url "https://github.com/Resfiu/tulpar-engine/releases/download/net-tulp3/$EVALFILE"
+          test -s "$EVALFILE"
+
+      - name: Build Android executable
+        shell: bash
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+          MARCH: ${{ matrix.march }}
+          BINARY: ${{ matrix.binary }}
+        run: |
+          set -euo pipefail
+          TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CXX="$TOOLCHAIN/aarch64-linux-android${ANDROID_API}-clang++"
+          READELF="$TOOLCHAIN/llvm-readelf"
+          BIN="$GITHUB_WORKSPACE/artifacts/$BINARY"
+          SOURCES=(
+            src/bitboard.cpp src/board.cpp src/tt.cpp src/nnue.cpp src/eval.cpp
+            src/search.cpp src/bench.cpp src/datagen.cpp src/uci.cpp src/main.cpp
+          )
+
+          test -x "$CXX"
+          test -x "$READELF"
+          mkdir -p "$(dirname "$BIN")"
+
+          "$CXX" \
+            -O3 -std=c++17 -DNDEBUG -fno-exceptions -fPIE \
+            -march="$MARCH" \
+            -Wall -Wextra -Wno-unused-parameter \
+            -DTULPAR_EMBED_NNUE -DTULPAR_EVALFILE="$EVALFILE" \
+            "${SOURCES[@]}" \
+            -pthread -pie -Wl,-z,max-page-size=16384 \
+            -o "$BIN"
+
+          "$READELF" -h "$BIN" > "$RUNNER_TEMP/tulpar-elf-header.txt"
+          cat "$RUNNER_TEMP/tulpar-elf-header.txt"
+          grep -Eq 'Machine:[[:space:]]+AArch64' "$RUNNER_TEMP/tulpar-elf-header.txt"
+          grep -Eq 'Type:[[:space:]]+DYN' "$RUNNER_TEMP/tulpar-elf-header.txt"
+
+          "$READELF" -l "$BIN" > "$RUNNER_TEMP/tulpar-elf-program-headers.txt"
+          grep -Fq '/system/bin/linker64' "$RUNNER_TEMP/tulpar-elf-program-headers.txt"
+          file "$BIN"
+
+      - name: Upload Android engine
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: artifacts/${{ matrix.binary }}
+          if-no-files-found: error
